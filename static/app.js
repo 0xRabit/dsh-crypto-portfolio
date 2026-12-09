@@ -65,7 +65,7 @@ const I18N = {
     emptyWallets: "No data",
     items: (n) => n + " items",
     nSymbols: (n) => n + " holdings",
-    otherShort: "others",
+    nMore: (n) => "+" + n + " more",
     snapDate: "snapshot",
     recorded: "recorded at",
     viewExplorer: "View on explorer",
@@ -315,7 +315,7 @@ const I18N = {
     emptyWallets: "暂无数据",
     items: (n) => "共 " + n + " 项",
     nSymbols: (n) => n + " 个标的",
-    otherShort: "其他",
+    nMore: (n) => "另有 " + n + " 项",
     snapDate: "快照",
     recorded: "记录于",
     viewExplorer: "在浏览器打开",
@@ -1220,8 +1220,6 @@ function filteredTokens(opts) {
     // token-level filters still apply, which keeps the table usable mid-boot
     return (state.tokens || []).filter((x) =>
       (!f.chain || x.chain === f.chain) &&
-      (!f.label || rowLabel(x) === f.label) &&
-      (!f.symbol || x.symbol === f.symbol) &&
       (!f.wallet || x.wallet === f.wallet));
   }
   const ignoreWallet = !!(opts && opts.ignoreWallet);
@@ -1231,7 +1229,15 @@ function filteredTokens(opts) {
   const wnames = new Set(walletSet.map((w) => w.wallet));
   return (state.tokens || []).filter((x) =>
     wnames.has(x.wallet) &&
-    (!f.chain || x.chain === f.chain) &&
+    (!f.chain || x.chain === f.chain));
+}
+
+/* The table's own scope: the dashboard filters plus the two header columns. The
+   dashboard deliberately does not take these: "show me the BTC rows" is a question
+   about the table, and moving every chart with it made the overview look broken. */
+function tableTokens() {
+  const f = state.filters;
+  return filteredTokens().filter((x) =>
     (!f.label || rowLabel(x) === f.label) &&
     (!f.symbol || x.symbol === f.symbol));
 }
@@ -1258,8 +1264,7 @@ function filteredView(opts) {
   }));
   return { date: state.view.date, created_at: state.view.created_at,
            total_usd: total, by_chain: byChain, wallets,
-           filtered: f.category !== "all" || !!f.wallet || !!f.chain ||
-                     !!f.label || !!f.symbol };
+           filtered: f.category !== "all" || !!f.wallet || !!f.chain };
 }
 
 /** Load the trend series in the background and draw it when it arrives. */
@@ -1329,12 +1334,14 @@ async function loadDate(date) {
  */
 function updateFilterChips() {
   const f = state.filters;
-  const parts = [];
-  if (f.wallet) parts.push(f.wallet);
-  if (f.label) parts.push(labelText(f.label));
-  if (f.symbol) parts.push(f.symbol);
+  const wallet = f.wallet ? [f.wallet] : [];
+  // the header filters are table-local, so only the table's chip announces them
+  const table = wallet.concat([
+    f.label ? labelText(f.label) : "",
+    f.symbol,
+  ].filter(Boolean));
   document.querySelectorAll("[data-filter-chip]").forEach((el) => {
-    // the trend is built from per-wallet history and cannot honour a label filter
+    const parts = el.dataset.chipScope === "table" ? table : wallet;
     el.textContent = parts.length ? "· " + parts.join(" · ") : "";
   });
 }
@@ -2037,7 +2044,7 @@ function renderChainBars() {
 function renderTable() {
   const tbody = $("tokenBody");
   const f = state.filters;
-  let rows = filteredTokens().filter((x) => {
+  let rows = tableTokens().filter((x) => {
     if (f.hideZero && (x.usd || 0) === 0) return false;
     if (f.search) {
       const hay = (x.symbol + " " + x.name + " " + x.wallet + " " + x.chain).toLowerCase();
@@ -2155,23 +2162,64 @@ function labelIsBuiltin(name) {
    tooltip can also say *how many* of the largest holding that type contains — summed
    per symbol across wallets, which is the only quantity that adds up (a type can hold
    several symbols: "stable" is 16 of them, so a single total would be meaningless). */
+/* Symbols that are one and the same unit 1:1. A "bitcoin" bucket holds BTC plus its
+   wrapped/bridged twins (WBTC, BTCB, UBTC…); adding those units is exactly what the
+   owner means by "how much BTC do I have". Yield-bearing wrappers (wstETH, rETH,
+   wstHYPE) are deliberately absent — their units are not 1:1. */
+const UNIT_FAMILIES = {
+  BTC: ["BTC", "WBTC", "BTCB", "UBTC", "TBTC", "CBBTC", "RENBTC", "SBTC", "BTC.B"],
+  ETH: ["ETH", "WETH", "STETH", "UETH", "AETHWETH", "AETH"],
+  SOL: ["SOL"],
+  HYPE: ["HYPE", "HBHYPE"],
+};
+
+/** The canonical unit a symbol belongs to ("HYPE (staked)" -> "HYPE"), or null. */
+function unitSymbol(sym) {
+  const base = String(sym || "").toUpperCase().replace(/\(.*?\)/g, "").trim();
+  for (const [canon, aliases] of Object.entries(UNIT_FAMILIES)) {
+    if (aliases.includes(base)) return canon;
+  }
+  return null;
+}
+
 function typeQuantities() {
+  // group rows by unit family; keep the rows so the sum can ignore spam
   const byCat = {};
   for (const x of filteredTokens()) {
     const cat = rowLabel(x);
-    const slot = byCat[cat] || (byCat[cat] = { symbols: new Map() });
+    const slot = byCat[cat] || (byCat[cat] = { units: new Map(), symbols: new Set() });
     const sym = x.symbol || "?";
-    const cur = slot.symbols.get(sym) || { amount: 0, usd: 0 };
-    cur.amount += Number(x.amount) || 0;
-    cur.usd += Number(x.usd) || 0;
-    slot.symbols.set(sym, cur);
+    if ((Number(x.usd) || 0) > 0) slot.symbols.add(sym);
+    const key = unitSymbol(sym) || "s:" + sym;
+    const group = slot.units.get(key) || { label: unitSymbol(sym) || sym, rows: [] };
+    group.rows.push({ symbol: sym, amount: Number(x.amount) || 0, usd: Number(x.usd) || 0 });
+    slot.units.set(key, group);
   }
   const out = {};
   for (const cat of Object.keys(byCat)) {
-    const rows = [...byCat[cat].symbols.entries()].filter(([, v]) => v.usd > 0 && v.amount > 0);
-    if (!rows.length) continue;
-    rows.sort((a, b) => b[1].usd - a[1].usd);
-    out[cat] = { symbol: rows[0][0], amount: rows[0][1].amount, count: rows.length };
+    const groups = [...byCat[cat].units.values()]
+      .map((g) => ({ ...g, usd: g.rows.reduce((a, r) => a + r.usd, 0) }))
+      .filter((g) => g.usd > 0)
+      .sort((a, b) => b.usd - a.usd);
+    if (!groups.length) continue;
+    const top = groups[0];
+    const priced = top.rows.filter((r) => r.amount > 0 && r.usd > 0)
+      .sort((a, b) => b.usd - a.usd);
+    const ref = priced[0];
+    const refPrice = ref ? ref.usd / ref.amount : 0;
+    // A spam token can carry an absurd amount at a ~0 price: including it would turn
+    // "I hold 0.64 BTC" into 10^58. Only rows priced like the family's own reference
+    // (1:1 twins) count.
+    const keep = priced.filter((r) => refPrice > 0 &&
+      Math.abs((r.usd / r.amount) / refPrice - 1) <= 0.2);
+    if (!keep.length) continue;
+    const symbols = new Set(keep.map((r) => r.symbol));
+    out[cat] = {
+      symbol: top.label,
+      amount: keep.reduce((a, r) => a + r.amount, 0),
+      count: symbols.size,
+      others: Math.max(0, byCat[cat].symbols.size - symbols.size),
+    };
   }
   return out;
 }
@@ -2189,36 +2237,16 @@ function typeTotals() {
 
 /** The type pie's slices, including the tooltip's quantity line. */
 function typePieItems() {
-  const f = state.filters;
-  if (f.label) {
-    // the type is already chosen, so a one-slice ring says nothing: show what that
-    // type is made of (BTC / UBTC / BTCB / WBTC …) — same rows as the table
-    const bySym = {};
-    for (const x of filteredTokens()) {
-      const sym = x.symbol || "?";
-      const cur = bySym[sym] || (bySym[sym] = { usd: 0, amount: 0 });
-      cur.usd += Number(x.usd) || 0;
-      cur.amount += Number(x.amount) || 0;
-    }
-    const top = Object.entries(bySym).filter(([, v]) => v.usd > 0).sort((a, b) => b[1].usd - a[1].usd);
-    const shown = top.slice(0, 8);
-    const rest = top.slice(8).reduce((a, [, v]) => a + v.usd, 0);
-    const items = shown.map(([sym, v], i) => ({
-      label: sym, value: v.usd, color: PALETTE[i % PALETTE.length],
-      extra: fmtAmount(v.amount) + " " + sym,
-    }));
-    if (rest > 0) items.push({ label: t("otherShort"), value: rest, color: "#8b98a9", extra: "" });
-    return items;
-  }
   const byCat = typeTotals();
   const quantities = typeQuantities();
   const order = state.labels || ["other"];
   return order.map((k, i) => {
     const q = quantities[k];
     return { label: labelText(k), value: byCat[k] || 0, color: labelColor(k, i),
-             // one readable line: how much of the largest holding this type contains
+             // how much of that unit this type holds: BTC + its 1:1 twins summed
              extra: q ? fmtAmount(q.amount) + " " + q.symbol +
-                        (q.count > 1 ? " · " + t("nSymbols", q.count) : "") : "" };
+                        (q.count > 1 ? " · " + t("nSymbols", q.count) : "") +
+                        (q.others > 0 ? " · " + t("nMore", q.others) : "") : "" };
   }).filter((it) => it.value > 0);
 }
 
@@ -2239,7 +2267,7 @@ function renderTypePie() {
       '<span class="t-dot" style="background:' + it.color + '"></span>' +
       '<span class="lg-name">' + esc(it.label) + "</span>" +
       '<span class="lg-pct">' + (pieTotal ? (it.value / pieTotal * 100).toFixed(1) : "0.0") + "%</span></div>").join("");
-  $("typePieHint").textContent = state.filters.label ? "· " + labelText(state.filters.label) : "";
+
   // A2: text alternative for the second canvas
   $("typePie").setAttribute("aria-label", t("typeShareCap") + ": " +
     order.map((k) => labelText(k) + " " + pctOf(k).toFixed(1) + "%").join(", "));

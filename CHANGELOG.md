@@ -7,13 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **The charts now follow the same selection as the table.** A label chosen in the
-  header used to narrow only the table: the total, both pies and the chain split kept
-  showing the whole portfolio. All of them now go through one filter predicate
-  (`filteredTokens`), so the numbers agree; the panel titles name the active
-  selection, and the total says it is filtered. While a label is active the type pie
-  stops drawing a single 100% ring and shows what that label is made of (BTC / UBTC /
-  BTCB / WBTC), which is the useful view at that point.
+- **The header filters are table-local, and the tooltip counts 1:1 twins.** A label
+  picked in the table header narrows the table only: the total, both pies and the chain
+  split stay on the wallet-scoped overview (only the wallet filter moves them), because
+  dragging the whole overview along made it look broken. The panel titles say which
+  scope they are on. Separately, the asset-type tooltip now sums symbols that are the
+  same unit 1:1 — a "bitcoin" bucket adds BTC + WBTC + BTCB + UBTC (0.6439 BTC, not
+  0.4726), "ethereum" adds ETH + WETH + stETH + UETH + aEthWETH — while rows priced
+  nothing like the family (spam tokens with absurd supplies) are ignored so a single
+  junk row cannot turn the balance into 10^58.
 
 - **The dashboard can no longer outlive the app.** Quitting the desktop app left the
   Python server holding 8080 when the host was force-killed: a signal never arrives in
