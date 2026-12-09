@@ -7,6 +7,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **The charts now follow the same selection as the table.** A label chosen in the
+  header used to narrow only the table: the total, both pies and the chain split kept
+  showing the whole portfolio. All of them now go through one filter predicate
+  (`filteredTokens`), so the numbers agree; the panel titles name the active
+  selection, and the total says it is filtered. While a label is active the type pie
+  stops drawing a single 100% ring and shows what that label is made of (BTC / UBTC /
+  BTCB / WBTC), which is the useful view at that point.
+
 - **The dashboard can no longer outlive the app.** Quitting the desktop app left the
   Python server holding 8080 when the host was force-killed: a signal never arrives in
   that case, so the child sat there serving stale code, and the next launch had to fight

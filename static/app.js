@@ -65,6 +65,7 @@ const I18N = {
     emptyWallets: "No data",
     items: (n) => n + " items",
     nSymbols: (n) => n + " holdings",
+    otherShort: "others",
     snapDate: "snapshot",
     recorded: "recorded at",
     viewExplorer: "View on explorer",
@@ -314,6 +315,7 @@ const I18N = {
     emptyWallets: "暂无数据",
     items: (n) => "共 " + n + " 项",
     nSymbols: (n) => n + " 个标的",
+    otherShort: "其他",
     snapDate: "快照",
     recorded: "记录于",
     viewExplorer: "在浏览器打开",
@@ -1203,6 +1205,37 @@ function walletShares() {
  *   one wallet is selected the pie collapses to that single wallet, so a share
  *   read off the filtered view would print 100% on every card.
  */
+/* The one place that decides which rows a filter leaves. The table, the total, both
+   pies and their tooltips all go through it, so a label chosen in the table header
+   cannot leave the charts showing the whole portfolio. (The health report is
+   deliberately outside this: it is computed globally, see renderHealth.) */
+function rowLabel(x) {
+  return (state.labels || []).includes(x.cat) ? x.cat : "other";
+}
+
+function filteredTokens(opts) {
+  const f = state.filters;
+  if (!state.view) {
+    // before the first view arrives there are no wallet types to filter by; the
+    // token-level filters still apply, which keeps the table usable mid-boot
+    return (state.tokens || []).filter((x) =>
+      (!f.chain || x.chain === f.chain) &&
+      (!f.label || rowLabel(x) === f.label) &&
+      (!f.symbol || x.symbol === f.symbol) &&
+      (!f.wallet || x.wallet === f.wallet));
+  }
+  const ignoreWallet = !!(opts && opts.ignoreWallet);
+  const walletSet = state.view.wallets.filter((w) =>
+    (f.category === "all" || w.type === f.category) &&
+    (ignoreWallet || !f.wallet || w.wallet === f.wallet));
+  const wnames = new Set(walletSet.map((w) => w.wallet));
+  return (state.tokens || []).filter((x) =>
+    wnames.has(x.wallet) &&
+    (!f.chain || x.chain === f.chain) &&
+    (!f.label || rowLabel(x) === f.label) &&
+    (!f.symbol || x.symbol === f.symbol));
+}
+
 function filteredView(opts) {
   if (!state.view) return null;
   const f = state.filters;
@@ -1210,9 +1243,7 @@ function filteredView(opts) {
   const walletSet = state.view.wallets.filter((w) =>
     (f.category === "all" || w.type === f.category) &&
     (ignoreWallet || !f.wallet || w.wallet === f.wallet));
-  const wnames = new Set(walletSet.map((w) => w.wallet));
-  const tokens = (state.tokens || []).filter((x) =>
-    wnames.has(x.wallet) && (!f.chain || x.chain === f.chain));
+  const tokens = filteredTokens(opts);
   const byWallet = {}, byChain = {};
   let total = 0;
   for (const x of tokens) {
@@ -1227,7 +1258,8 @@ function filteredView(opts) {
   }));
   return { date: state.view.date, created_at: state.view.created_at,
            total_usd: total, by_chain: byChain, wallets,
-           filtered: f.category !== "all" || !!f.wallet || !!f.chain };
+           filtered: f.category !== "all" || !!f.wallet || !!f.chain ||
+                     !!f.label || !!f.symbol };
 }
 
 /** Load the trend series in the background and draw it when it arrives. */
@@ -1296,9 +1328,14 @@ async function loadDate(date) {
  * reader that the panels underneath are showing one wallet rather than all.
  */
 function updateFilterChips() {
-  const w = state.filters.wallet || "";
+  const f = state.filters;
+  const parts = [];
+  if (f.wallet) parts.push(f.wallet);
+  if (f.label) parts.push(labelText(f.label));
+  if (f.symbol) parts.push(f.symbol);
   document.querySelectorAll("[data-filter-chip]").forEach((el) => {
-    el.textContent = w ? "· " + w : "";
+    // the trend is built from per-wallet history and cannot honour a label filter
+    el.textContent = parts.length ? "· " + parts.join(" · ") : "";
   });
 }
 
@@ -2000,13 +2037,8 @@ function renderChainBars() {
 function renderTable() {
   const tbody = $("tokenBody");
   const f = state.filters;
-  let rows = (state.tokens || []).filter((x) => {
+  let rows = filteredTokens().filter((x) => {
     if (f.hideZero && (x.usd || 0) === 0) return false;
-    if (f.category !== "all" && !walletInCategory(x.wallet, f.category)) return false;
-    if (f.wallet && x.wallet !== f.wallet) return false;
-    if (f.chain && x.chain !== f.chain) return false;
-    if (f.label && (x.cat || "other") !== f.label) return false;
-    if (f.symbol && x.symbol !== f.symbol) return false;
     if (f.search) {
       const hay = (x.symbol + " " + x.name + " " + x.wallet + " " + x.chain).toLowerCase();
       if (!hay.includes(f.search)) return false;
@@ -2124,16 +2156,9 @@ function labelIsBuiltin(name) {
    per symbol across wallets, which is the only quantity that adds up (a type can hold
    several symbols: "stable" is 16 of them, so a single total would be meaningless). */
 function typeQuantities() {
-  const f = state.filters;
-  const names = new Set((state.view && state.view.wallets ? state.view.wallets : [])
-    .filter((w) => (f.category === "all" || w.type === f.category) &&
-                   (!f.wallet || w.wallet === f.wallet))
-    .map((w) => w.wallet));
   const byCat = {};
-  for (const x of state.tokens || []) {
-    if (!names.has(x.wallet)) continue;
-    if (f.chain && x.chain !== f.chain) continue;
-    const cat = (state.labels || []).includes(x.cat) ? x.cat : "other";
+  for (const x of filteredTokens()) {
+    const cat = rowLabel(x);
     const slot = byCat[cat] || (byCat[cat] = { symbols: new Map() });
     const sym = x.symbol || "?";
     const cur = slot.symbols.get(sym) || { amount: 0, usd: 0 };
@@ -2152,18 +2177,11 @@ function typeQuantities() {
 }
 
 function typeTotals() {
-  const f = state.filters;
-  const names = new Set((state.view && state.view.wallets ? state.view.wallets : [])
-    .filter((w) => (f.category === "all" || w.type === f.category) &&
-                   (!f.wallet || w.wallet === f.wallet))
-    .map((w) => w.wallet));
   const totals = {};
   for (const label of state.labels || ["other"]) totals[label] = 0;
-  for (const x of state.tokens || []) {
-    if (!names.has(x.wallet)) continue;
-    if (f.chain && x.chain !== f.chain) continue;
+  for (const x of filteredTokens()) {
     // the server assigns one label per row; anything unknown lands in "other"
-    const cat = (state.labels || []).includes(x.cat) ? x.cat : "other";
+    const cat = rowLabel(x);
     totals[cat] = (totals[cat] || 0) + (Number(x.usd) || 0);
   }
   return totals;
@@ -2171,6 +2189,27 @@ function typeTotals() {
 
 /** The type pie's slices, including the tooltip's quantity line. */
 function typePieItems() {
+  const f = state.filters;
+  if (f.label) {
+    // the type is already chosen, so a one-slice ring says nothing: show what that
+    // type is made of (BTC / UBTC / BTCB / WBTC …) — same rows as the table
+    const bySym = {};
+    for (const x of filteredTokens()) {
+      const sym = x.symbol || "?";
+      const cur = bySym[sym] || (bySym[sym] = { usd: 0, amount: 0 });
+      cur.usd += Number(x.usd) || 0;
+      cur.amount += Number(x.amount) || 0;
+    }
+    const top = Object.entries(bySym).filter(([, v]) => v.usd > 0).sort((a, b) => b[1].usd - a[1].usd);
+    const shown = top.slice(0, 8);
+    const rest = top.slice(8).reduce((a, [, v]) => a + v.usd, 0);
+    const items = shown.map(([sym, v], i) => ({
+      label: sym, value: v.usd, color: PALETTE[i % PALETTE.length],
+      extra: fmtAmount(v.amount) + " " + sym,
+    }));
+    if (rest > 0) items.push({ label: t("otherShort"), value: rest, color: "#8b98a9", extra: "" });
+    return items;
+  }
   const byCat = typeTotals();
   const quantities = typeQuantities();
   const order = state.labels || ["other"];
@@ -2194,11 +2233,13 @@ function renderTypePie() {
   const pctOf = (k) => (total ? ((byCat[k] || 0) / total) * 100 : 0);
   // only labels that actually carry value appear in the legend, so a user with no
   // HYPE is not shown an empty row
-  $("typeLegend").innerHTML = order.filter((k) => (byCat[k] || 0) > 0).map((k) =>
-    '<div class="type-row" data-label="' + esc(k) + '">' +
-      '<span class="t-dot" style="background:' + labelColor(k, order.indexOf(k)) + '"></span>' +
-      '<span class="lg-name">' + esc(labelText(k)) + "</span>" +
-      '<span class="lg-pct">' + pctOf(k).toFixed(1) + "%</span></div>").join("");
+  const pieTotal = items.reduce((a, it) => a + it.value, 0);
+  $("typeLegend").innerHTML = items.map((it) =>
+    '<div class="type-row">' +
+      '<span class="t-dot" style="background:' + it.color + '"></span>' +
+      '<span class="lg-name">' + esc(it.label) + "</span>" +
+      '<span class="lg-pct">' + (pieTotal ? (it.value / pieTotal * 100).toFixed(1) : "0.0") + "%</span></div>").join("");
+  $("typePieHint").textContent = state.filters.label ? "· " + labelText(state.filters.label) : "";
   // A2: text alternative for the second canvas
   $("typePie").setAttribute("aria-label", t("typeShareCap") + ": " +
     order.map((k) => labelText(k) + " " + pctOf(k).toFixed(1) + "%").join(", "));
