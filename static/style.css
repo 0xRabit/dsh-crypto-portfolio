@@ -909,3 +909,6 @@ summary:focus-visible {
 .cfp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .cfp-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cfp-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* the quantity line in a pie tooltip: secondary, but distinct from the percentage */
+.pie-tip .t-qty, .t-qty { color: var(--accent); font-variant-numeric: tabular-nums; }

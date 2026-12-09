@@ -27,6 +27,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **The asset-type tooltip also says how much you hold.** Hovering a slice now shows
+  the quantity of that type's largest holding, summed per symbol across wallets, plus
+  how many holdings the type has — e.g. `0.4726 BTC · 4 holdings`. The pie itself stays
+  in USD because that is the only unit every token shares (summing units across tokens
+  is meaningless: the "other" bucket would read 99.98% purely because one token has a
+  huge supply). The line is computed from the same filtered rows as the slice.
+
 - **Per-column filters in the token table.** The 代币 / 网络 / 钱包 / 标签 headers now
   carry a small ▾ that opens a value list with counts — so "every row labelled `x`" is
   one click instead of typing into the global search. Counts are computed with the other

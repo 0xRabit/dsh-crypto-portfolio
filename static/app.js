@@ -64,6 +64,7 @@ const I18N = {
     noValue: "All wallets are 0, nothing to show",
     emptyWallets: "No data",
     items: (n) => n + " items",
+    nSymbols: (n) => n + " holdings",
     snapDate: "snapshot",
     recorded: "recorded at",
     viewExplorer: "View on explorer",
@@ -312,6 +313,7 @@ const I18N = {
     noValue: "所有钱包余额均为 0，暂无可展示占比",
     emptyWallets: "暂无数据",
     items: (n) => "共 " + n + " 项",
+    nSymbols: (n) => n + " 个标的",
     snapDate: "快照",
     recorded: "记录于",
     viewExplorer: "在浏览器打开",
@@ -2117,6 +2119,38 @@ function labelIsBuiltin(name) {
 }
 
 /** USD per asset-type bucket over the same filtered rows the table shows. */
+/* The pie is valued in USD because that is the only unit every token shares. The
+   tooltip can also say *how many* of the largest holding that type contains — summed
+   per symbol across wallets, which is the only quantity that adds up (a type can hold
+   several symbols: "stable" is 16 of them, so a single total would be meaningless). */
+function typeQuantities() {
+  const f = state.filters;
+  const names = new Set((state.view && state.view.wallets ? state.view.wallets : [])
+    .filter((w) => (f.category === "all" || w.type === f.category) &&
+                   (!f.wallet || w.wallet === f.wallet))
+    .map((w) => w.wallet));
+  const byCat = {};
+  for (const x of state.tokens || []) {
+    if (!names.has(x.wallet)) continue;
+    if (f.chain && x.chain !== f.chain) continue;
+    const cat = (state.labels || []).includes(x.cat) ? x.cat : "other";
+    const slot = byCat[cat] || (byCat[cat] = { symbols: new Map() });
+    const sym = x.symbol || "?";
+    const cur = slot.symbols.get(sym) || { amount: 0, usd: 0 };
+    cur.amount += Number(x.amount) || 0;
+    cur.usd += Number(x.usd) || 0;
+    slot.symbols.set(sym, cur);
+  }
+  const out = {};
+  for (const cat of Object.keys(byCat)) {
+    const rows = [...byCat[cat].symbols.entries()].filter(([, v]) => v.usd > 0 && v.amount > 0);
+    if (!rows.length) continue;
+    rows.sort((a, b) => b[1].usd - a[1].usd);
+    out[cat] = { symbol: rows[0][0], amount: rows[0][1].amount, count: rows.length };
+  }
+  return out;
+}
+
 function typeTotals() {
   const f = state.filters;
   const names = new Set((state.view && state.view.wallets ? state.view.wallets : [])
@@ -2135,14 +2169,26 @@ function typeTotals() {
   return totals;
 }
 
+/** The type pie's slices, including the tooltip's quantity line. */
+function typePieItems() {
+  const byCat = typeTotals();
+  const quantities = typeQuantities();
+  const order = state.labels || ["other"];
+  return order.map((k, i) => {
+    const q = quantities[k];
+    return { label: labelText(k), value: byCat[k] || 0, color: labelColor(k, i),
+             // one readable line: how much of the largest holding this type contains
+             extra: q ? fmtAmount(q.amount) + " " + q.symbol +
+                        (q.count > 1 ? " · " + t("nSymbols", q.count) : "") : "" };
+  }).filter((it) => it.value > 0);
+}
+
 function renderTypePie() {
   // NOTE: do not name this `t` — that shadows the global t() translator used
   // two lines down, and the TypeError takes the whole renderAll() with it.
   const byCat = typeTotals();
   const order = state.labels || ["other"];
-  const items = order.map((k, i) => ({ label: labelText(k), value: byCat[k] || 0,
-                                       color: labelColor(k, i) }))
-    .filter((it) => it.value > 0);
+  const items = typePieItems();
   const total = order.reduce((a, k) => a + (byCat[k] || 0), 0);
   drawPie($("typePie"), items, total, "typePieTip");
   const pctOf = (k) => (total ? ((byCat[k] || 0) / total) * 100 : 0);
@@ -2391,7 +2437,8 @@ function drawPie(canvas, items, total, tipId) {
       tip.innerHTML =
         '<div class="t-row"><span><span class="t-dot" style="background:' + it.color + '"></span>' +
         esc(it.label) + "</span><span>" + fmtUsd(it.value) + "</span></div>" +
-        '<div class="t-date">' + t("avg") + " " + pct.toFixed(1) + "%</div>";
+        '<div class="t-date">' + t("avg") + " " + pct.toFixed(1) + "%</div>" +
+        (it.extra ? '<div class="t-date t-qty">' + esc(it.extra) + "</div>" : "");
       tip.classList.remove("hidden");
       const tipW = tip.offsetWidth, tipH = tip.offsetHeight;
       let tx = mx + 14, ty = my - tipH - 10;
